@@ -31,12 +31,12 @@ class Bordered(Flowable):
         self._bottom = _reach(borders.get("bottom"))
 
     def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
-        _, height = self.inner.wrap(availWidth, availHeight - self._top - self._bottom)
+        _, height = self.inner.wrapOn(getattr(self, "canv", None), availWidth, availHeight - self._top - self._bottom)
         self.width, self.height = availWidth, height + self._top + self._bottom
         return self.width, self.height
 
     def split(self, availWidth: float, availHeight: float) -> list[Flowable]:
-        parts = self.inner.split(availWidth, availHeight - self._top - self._bottom)
+        parts = self.inner.splitOn(getattr(self, "canv", None), availWidth, availHeight - self._top - self._bottom)
         return [Bordered(part, self.format) for part in parts]
 
     def getSpaceBefore(self) -> float:

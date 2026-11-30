@@ -21,20 +21,25 @@ class KeptWithNext(Flowable):
         self._sizes = ((0.0, 0.0), (0.0, 0.0))
 
     @property
+    def _canvas(self):
+        """Handed on to the pair: some flowables (ImageAndFlowables) need it to size."""
+        return getattr(self, "canv", None)
+
+    @property
     def _gap(self) -> float:
         return self.first.getSpaceAfter() + self.following.getSpaceBefore()
 
     def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
-        first = self.first.wrap(availWidth, availHeight)
-        following = self.following.wrap(availWidth, availHeight - first[1] - self._gap)
+        first = self.first.wrapOn(self._canvas, availWidth, availHeight)
+        following = self.following.wrapOn(self._canvas, availWidth, availHeight - first[1] - self._gap)
         self._sizes = (first, following)
         self.width, self.height = availWidth, first[1] + self._gap + following[1]
         return self.width, self.height
 
     def split(self, availWidth: float, availHeight: float) -> list[Flowable]:
-        _, height = self.first.wrap(availWidth, availHeight)
+        _, height = self.first.wrapOn(self._canvas, availWidth, availHeight)
         room = availHeight - height - self._gap
-        parts = self.following.split(availWidth, room) if room > 0 else []
+        parts = self.following.splitOn(self._canvas, availWidth, room) if room > 0 else []
         if parts:
             return [self.first, *parts]
         frame = getattr(self, "_frame", None)

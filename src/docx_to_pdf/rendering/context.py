@@ -28,6 +28,7 @@ class TextGuard:
         self.unrenderable: Counter[str] = Counter()  # characters drawn as "?"
         self.not_drawn: Counter[str] = Counter()  # "image (EMF)", "chart", ...: shown as a placeholder
         self.tracked_changes = 0  # revisions shown as accepted
+        self.shaped = 0  # complex-script characters drawn shaped, whose PDF text may not extract exactly
 
     def handled(self, text: _Element) -> None:
         self._handled.add(text)

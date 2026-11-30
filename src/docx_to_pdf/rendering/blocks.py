@@ -19,7 +19,7 @@ from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT, TA_RIGHT
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Flowable, FrameBreak, Image, PageBreak, Paragraph, Table, TableStyle
 
-from . import fonts, tabs
+from . import floating, fonts, tabs
 from .borders import Bordered
 from .context import RenderContext
 from .inline import COLUMN_BREAK, PAGE_BREAK, Picture, TextBox, render_inline
@@ -35,7 +35,8 @@ _PORTABLE_IMAGE_FORMATS = {"PNG", "JPEG", "GIF", "BMP", "TIFF", "WEBP"}
 
 
 def render_blocks(parent: _Element, context: RenderContext) -> list[Flowable]:
-    return [flowable for element in parent for flowable in render_block(element, context)]
+    flowables = [flowable for element in parent for flowable in render_block(element, context)]
+    return floating.wrap_beside(flowables, context.width)
 
 
 def render_block(element: _Element, context: RenderContext) -> list[Flowable]:
@@ -62,8 +63,11 @@ def render_paragraph(paragraph: _Element, context: RenderContext) -> list[Flowab
         style = _paragraph_style(paragraph_format, face, size * fonts.line_height(mark.font), size, label)
 
     flowables: list[Flowable] = [PageBreak()] if paragraph_format.page_break_before else []
+    # Word places a floating picture from its paragraph's top, wherever its run is.
+    pieces = _inline_pictures(content.pieces, context)
+    pieces.sort(key=lambda piece: not (isinstance(piece, Picture) and piece.floating))  # stable
     has_text = False
-    for piece in _inline_pictures(content.pieces, context):
+    for piece in pieces:
         if isinstance(piece, str):
             flowables.append(_text(piece, style, paragraph_format, None if has_text else label, context))
             has_text = True
@@ -231,7 +235,8 @@ def _paragraph_style(
 def _picture(picture: Picture, context: RenderContext) -> Flowable:
     if (size := _picture_size(picture, context)) is None:
         return _placeholder(f"image ({_image_format(picture.data) or 'unreadable'})", context)
-    return Image(io.BytesIO(picture.data), width=size[0], height=size[1], hAlign="LEFT")
+    image = Image(io.BytesIO(picture.data), width=size[0], height=size[1], hAlign="LEFT")
+    return floating.place(image, picture.anchor) if picture.floating else image
 
 
 def _picture_markup(picture: Picture, context: RenderContext) -> str | None:

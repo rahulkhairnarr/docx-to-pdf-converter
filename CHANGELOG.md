@@ -4,6 +4,23 @@ All notable changes to this project are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- **Floating pictures** are placed by their wrap type. Text wraps beside square-,
+  tight- and through-wrapped pictures. Top-and-bottom pictures are aligned.
+  Pictures behind or in front of the text sit at their anchored position and take
+  no room.
+- **Footnotes** are drawn at the foot of the page that cites them, under a
+  separator rule.
+- **Equations** are drawn in Word's linear form: scripts, fractions, radicals,
+  sums and integrals, and brackets, where before they were plain text.
+- **Right-to-left and complex scripts:** Arabic, Hebrew, Devanagari, Bengali,
+  Tamil and Thai are drawn shaped (HarfBuzz) instead of as `?`. A warning says
+  their PDF text may not extract exactly. Right-to-left paragraphs read `jc`
+  left/right as end/start, as Word does.
+- **Dependencies:** `reportlab[shaping]` (adds `uharfbuzz`). Noto Sans fonts for
+  five scripts are bundled (OFL, 1.3 MB).
+
 ## [0.1.1] - 2026-11-27
 
 - **Packaging:** project links point at the GitHub repository; more PyPI keywords

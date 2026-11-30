@@ -28,9 +28,10 @@ from reportlab.platypus import (
     Spacer,
 )
 
-from . import fonts
+from . import floating, fonts
 from .blocks import render_block, render_blocks
 from .context import NoteRegistry, PageFields, RenderContext, TextGuard
+from .footnotes import FootnoteAnchor, draw_page_notes
 from .keeping import keep_with_next
 from .numbering import Numbering, format_number
 from .ooxml import attr, child, qn, twips_to_pt
@@ -109,6 +110,7 @@ class _Renderer:
         self.page_number = 0  # the displayed number of the page being drawn
         self.section_pages = [0] * len(self.sections)  # pages drawn per section so far
         self.wanted_fields: set[str] = set()  # page fields whose value needs a total
+        self.footnotes_placed: set[str] = set()  # drawn at a page foot, not with the endnotes
 
     def context(self, section_index: int, part: Part, page_fields: PageFields | None = None) -> RenderContext:
         """Body content is laid out a column wide; headers and footers (with
@@ -132,12 +134,20 @@ class _Renderer:
 
     def _story(self) -> list:
         story: list = []
+        section: list = []  # this section's flowables, joined to floating pictures at its end
         section_index = 0
         context = self.context(0, self.document.part)
         for element in self.document.element.body:
-            story.extend(render_block(element, context))
+            cited = len(self.notes.cited["footnote"])
+            section.extend(render_block(element, context))
+            if (new := self.notes.cited["footnote"][cited:]) and section:
+                section.append(FootnoteAnchor([flowable for note_id in new for flowable in self._note(
+                    "footnote", note_id, context)], keep_with_next=section[-1].getKeepWithNext()))
+                self.footnotes_placed.update(new)
             if element.tag == qn("w:p") and child(element, "w:pPr", "w:sectPr") is not None:
                 section_index += 1  # this paragraph ends a section
+                story += floating.wrap_beside(section, context.width)
+                section = []
                 if section_index < len(self.sections):
                     story.append(NextPageTemplate(f"section-{section_index}"))
                     # ponytail: a continuous break can't change the page size mid-page; the
@@ -145,25 +155,33 @@ class _Renderer:
                     if self.sections[section_index].start_type != WD_SECTION_START.CONTINUOUS:
                         story.append(PageBreak())
                     context = self.context(section_index, self.document.part)
+        story += floating.wrap_beside(section, context.width)
         return keep_with_next(story + self._notes(context))
 
+    def _note(self, kind: str, note_id: str, context: RenderContext) -> list:
+        """One cited note's content, its own mark numbered as the body cites it."""
+        if (found := self.note_parts[kind]) is None:
+            return []
+        part, root = found
+        note = next((note for note in root.iterfind(qn(f"w:{kind}")) if attr(note, "w:id") == note_id), None)
+        if note is None:
+            return []
+        number = self.notes.cited[kind].index(note_id) + 1
+        return render_blocks(note, replace(context, part=part, note_mark=NoteRegistry.mark(kind, number)))
+
     def _notes(self, context: RenderContext) -> list:
-        """The cited footnotes, then endnotes, after the body behind a short rule.
-        ponytail: footnotes go at the end, not at the foot of their page; placing them
-        needs a frame per page that shrinks by the notes cited on it."""
+        """Endnotes, and any footnote not placed at a page foot (cited outside the
+        body), after the body behind a short rule."""
         flowables: list = []
         for kind, cited in self.notes.cited.items():
             if (found := self.note_parts[kind]) is None:
                 continue
-            part, root = found
-            notes = {attr(note, "w:id"): note for note in root.iterfind(qn(f"w:{kind}"))}
-            for note_id, note in notes.items():
-                if note_id not in cited:  # separators, and notes nothing cites: Word shows neither
+            for note in found[1].iterfind(qn(f"w:{kind}")):
+                if attr(note, "w:id") not in cited:  # separators, and notes nothing cites: Word shows neither
                     self.guard.skipped(note)
-            for number, note_id in enumerate(cited, start=1):
-                if (note := notes.get(note_id)) is not None:
-                    note_context = replace(context, part=part, note_mark=NoteRegistry.mark(kind, number))
-                    flowables += render_blocks(note, note_context)
+            for note_id in cited:
+                if kind == "endnote" or note_id not in self.footnotes_placed:
+                    flowables += self._note(kind, note_id, context)
         if not flowables:
             return []
         return [HRFlowable(width="33%", thickness=0.5, color=colors.black, hAlign="LEFT", spaceBefore=12,
@@ -188,7 +206,7 @@ class _Renderer:
                     canvas.line(x, page.bottom, x, page.bottom + page.frame_height)
 
         return PageTemplate(id=f"section-{index}", frames=frames, pagesize=(page.width, page.height),
-                            onPage=decorate)
+                            onPage=decorate, onPageEnd=draw_page_notes)
 
     def _draw_header_footer(self, canvas: Canvas, index: int, first: bool) -> None:
         section, page = self.sections[index], self.pages[index]
@@ -223,12 +241,17 @@ class _Renderer:
         if unrenderable := self.guard.unrenderable:
             listed = ", ".join(f"{char!r} x{count}" for char, count in unrenderable.most_common(10))
             warnings.append(
-                f"{unrenderable.total()} character(s) drawn as '?' (no bundled font has them, or their script "
-                f"needs shaping): {listed}"
+                f"{unrenderable.total()} character(s) drawn as '?' (no bundled font has them): {listed}"
             )
         if not_drawn := self.guard.not_drawn:
             listed = ", ".join(f"{name} x{count}" for name, count in not_drawn.items())
             warnings.append(f"{not_drawn.total()} item(s) not drawn, shown as a placeholder: {listed}")
+        if shaped := self.guard.shaped:
+            warnings.append(
+                f"{shaped} character(s) of right-to-left or complex-script text (Arabic, Hebrew, Indic, Thai...) "
+                "drawn shaped: they look right, but the PDF's text may not extract exactly (right-to-left text "
+                "comes out in visual order, some joined letters as private-use codes)"
+            )
         if changes := self.guard.tracked_changes:
             warnings.append(f"{changes} tracked change(s) shown as accepted (insertions kept, deletions dropped)")
         return tuple(warnings)

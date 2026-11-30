@@ -187,6 +187,71 @@ def test_inline_picture_stays_between_its_neighbours(tmp_path: Path, beside: str
     assert above[1] > top and bottom > below[3]
 
 
+def _float_picture(paragraph, wrap: str, align: str = "right", behind: bool = False) -> None:
+    """Add a 100pt square picture to `paragraph`, anchored (floating) instead of inline."""
+    image = io.BytesIO()
+    PILImage.new("RGB", (100, 100), "navy").save(image, "PNG")
+    paragraph.add_run().add_picture(image, width=Pt(100))
+    inline = paragraph._p.find(f".//{qn('wp:inline')}")
+    inline.tag = qn("wp:anchor")
+    inline.set("behindDoc", "1" if behind else "0")
+    wp = 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"'
+    for xml in (f'<wp:positionH {wp} relativeFrom="margin"><wp:align>{align}</wp:align></wp:positionH>',
+                f'<wp:positionV {wp} relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>',
+                f'<wp:{wrap} {wp}/>'):
+        inline.insert(0, parse_xml(xml))
+
+
+def test_square_wrap_puts_text_beside_the_picture(tmp_path: Path) -> None:
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    _float_picture(paragraph, "wrapSquare", "right")
+    paragraph.add_run("Besidetext " + "word " * 20)
+    document.save(tmp_path / "square.docx")
+    convert_file(tmp_path / "square.docx", tmp_path / "square.pdf")
+    page = pypdfium2.PdfDocument(str(tmp_path / "square.pdf"))[0]
+    left, bottom, _, top = next(iter(page.get_objects(filter=[pypdfium2.raw.FPDF_PAGEOBJ_IMAGE]))).get_pos()
+    textpage = page.get_textpage()
+    first = textpage.get_charbox(textpage.search("Besidetext").get_next()[0])
+    assert bottom < first[1] < top  # on the picture's first lines, not below it
+    assert first[2] < left  # to its left
+
+
+def test_behind_text_picture_takes_no_room(tmp_path: Path) -> None:
+    document = docx.Document()
+    document.add_paragraph("Abovetext")
+    _float_picture(document.add_paragraph("Overtext"), "wrapNone", "center", behind=True)
+    document.save(tmp_path / "behind.docx")
+    convert_file(tmp_path / "behind.docx", tmp_path / "behind.pdf")
+    page = pypdfium2.PdfDocument(str(tmp_path / "behind.pdf"))[0]
+    _, bottom, _, top = next(iter(page.get_objects(filter=[pypdfium2.raw.FPDF_PAGEOBJ_IMAGE]))).get_pos()
+    textpage = page.get_textpage()
+    above = textpage.get_charbox(textpage.search("Abovetext").get_next()[0])
+    over = textpage.get_charbox(textpage.search("Overtext").get_next()[0])
+    assert above[1] - over[1] < 30  # the next line, not pushed below the picture
+    assert bottom < over[1] < top  # and the picture is under it
+
+
+def test_equation_scripts_fractions_and_radicals(tmp_path: Path) -> None:
+    """(n²+n)/2 and √x: the exponent raised, the fraction bracketed, the radical drawn."""
+    document = docx.Document()
+    paragraph = document.add_paragraph("Sum ")
+    m = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+    paragraph._p.append(parse_xml(
+        f'<m:oMath {m}><m:f><m:num><m:r><m:t>n</m:t></m:r><m:sSup><m:e><m:r><m:t>q</m:t></m:r></m:e>'
+        '<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup><m:r><m:t>+n</m:t></m:r></m:num>'
+        '<m:den><m:r><m:t>2</m:t></m:r></m:den></m:f>'
+        '<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad>'
+        '</m:oMath>'))
+    document.save(tmp_path / "maths.docx")
+    convert_file(tmp_path / "maths.docx", tmp_path / "maths.pdf")
+    assert "Sum(nq2+n)/2√x" in "".join(pdf_pages_text(tmp_path / "maths.pdf")[0].split())
+    textpage = pypdfium2.PdfDocument(str(tmp_path / "maths.pdf"))[0].get_textpage()
+    base = textpage.get_charbox(textpage.search("q").get_next()[0])
+    exponent = textpage.get_charbox(textpage.search("2").get_next()[0])
+    assert exponent[1] > base[1] + 2  # raised above the letter's baseline
+
+
 def test_two_columns_with_a_column_break(tmp_path: Path) -> None:
     document = docx.Document()
     section = document.sections[0]
@@ -317,6 +382,24 @@ def test_footnotes_and_endnotes_are_rendered(tmp_path: Path) -> None:
     assert re.search(r"Cited claim\s*1", text)
 
 
+def test_footnote_sits_at_the_foot_of_its_page_below_the_body(tmp_path: Path) -> None:
+    """Cited on page 1 of a long document: the note is drawn at page 1's foot, and the
+    body text that fills the page stops above it, never on it."""
+    document = docx.Document()
+    add_note(document, "footnote", "Footnotetext")
+    for index in range(60):
+        document.add_paragraph(f"Filler line {index}")
+    document.save(tmp_path / "foot.docx")
+    convert_file(tmp_path / "foot.docx", tmp_path / "foot.pdf")
+    page = pypdfium2.PdfDocument(str(tmp_path / "foot.pdf"))[0]
+    textpage = page.get_textpage()
+    note = textpage.get_charbox(textpage.search("Footnotetext").get_next()[0])
+    search = textpage.search("Filler")
+    lowest_body = min(textpage.get_charbox(found[0])[1] for found in iter(search.get_next, None))
+    assert note[1] < 120  # in the bottom margin's neighbourhood: 72pt margin plus the note
+    assert lowest_body > note[3] + 6  # the body ends above the note and its rule
+
+
 def test_charts_and_embedded_documents_are_placeholders_with_a_warning(tmp_path: Path) -> None:
     document = docx.Document()
     body = document.element.body
@@ -387,12 +470,37 @@ def test_decomposed_text_is_composed_before_drawing(tmp_path: Path) -> None:
     assert "Nguyễn" in pdf_pages_text(tmp_path / "nfd.pdf")[0]
 
 
-def test_unsupported_and_shaped_scripts_are_reported_not_drawn(tmp_path: Path) -> None:
-    source = write_docx(tmp_path / "scripts.docx", "Wang 王 / سلام / नमस्ते")
+def test_shaped_scripts_are_drawn_and_unsupported_ones_reported(tmp_path: Path) -> None:
+    """Arabic and Devanagari are drawn (shaped) in their Noto fonts; CJK has no
+    bundled font, so it is a reported "?"."""
+    source = write_docx(tmp_path / "scripts.docx", "Wang 王 / सलाम / नमस्ते / வணக்கம்")
     rendered = convert_file(source, tmp_path / "scripts.pdf")
-    [warning] = rendered.warnings
-    assert "'王' x1" in warning and "'س' x1" in warning and "'न' x" in warning
-    assert "Wang ? / ???? /" in pdf_pages_text(tmp_path / "scripts.pdf")[0]
+    missing, shaped = rendered.warnings
+    assert "1 character(s)" in missing and "'王' x1" in missing
+    assert shaped.startswith("17 character(s) of right-to-left or complex-script text")
+    # The conjunct स्त is one glyph with no character of its own: its text comes back.
+    assert "Wang ? / सलाम / नमस्ते / வணக்கம்" in pdf_pages_text(tmp_path / "scripts.pdf")[0]
+
+
+def test_a_word_in_two_fonts_keeps_both_fonts_glyphs(tmp_path: Path) -> None:
+    """Noto Sans Bengali has no comma, so "নমস্কার," is two fonts in one word. Shaped
+    whole with the first font, the comma became a missing-glyph box."""
+    source = write_docx(tmp_path / "bengali.docx", "নমস্কার, এটি")
+    convert_file(source, tmp_path / "bengali.pdf")
+    text = pdf_pages_text(tmp_path / "bengali.pdf")[0]
+    assert "ার, এ" in text and "￿" not in text
+
+
+def test_right_to_left_paragraph_reads_left_and_right_as_end_and_start(tmp_path: Path) -> None:
+    """In a w:bidi paragraph Word treats jc="right" as its end, the left side."""
+    document = docx.Document()
+    paragraph = document.add_paragraph("שלום")
+    paragraph._p.get_or_add_pPr().append(parse_xml(f'<w:bidi {W}/>'))
+    paragraph._p.get_or_add_pPr().append(parse_xml(f'<w:jc {W} w:val="right"/>'))
+    document.save(tmp_path / "bidi.docx")
+    convert_file(tmp_path / "bidi.docx", tmp_path / "bidi.pdf")
+    textpage = pypdfium2.PdfDocument(str(tmp_path / "bidi.pdf"))[0].get_textpage()
+    assert textpage.get_charbox(0)[0] < 150  # at the left margin (90pt here), not the right (over 480)
 
 
 def test_word_fonts_use_their_metric_compatible_substitutes(tmp_path: Path) -> None:

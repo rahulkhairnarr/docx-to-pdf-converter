@@ -84,7 +84,7 @@ python -m docx_to_pdf convert letter.docx        # the same, without the script 
   written and stderr says what was missed, for example:
 
   ```text
-  report.docx: warning, 2 character(s) drawn as '?' (no bundled font has them, or their script needs shaping): '王' x1, 'س' x1
+  report.docx: warning, 1 character(s) drawn as '?' (no bundled font has them): '王' x1
   ```
 
 | Exit code | Meaning |
@@ -146,10 +146,19 @@ Another [Typer] application can mount the CLI with
   `a)`, `iv.`, `1.2.3`, custom text, and restarts).
 - **Tables:** merged cells, nested tables, cell margins, shading, header rows
   repeated across pages, and rows that split across pages.
-- **Pictures:** inline in the line of text, and floating. Formats: PNG, JPEG,
-  GIF, BMP, TIFF and WebP.
-- **Other:** text boxes, hyperlinks, content controls, the displayed text of
-  fields, and footnotes and endnotes.
+- **Pictures:** inline in the line of text, and floating, placed by their wrap
+  type. With square, tight or through wrap, text runs beside them. Top-and-bottom
+  pictures sit on their own lines. Pictures in front of or behind the text sit at
+  their anchored position. Formats: PNG, JPEG, GIF, BMP, TIFF and WebP.
+- **Footnotes** at the foot of the page that cites them; **endnotes** after the
+  body.
+- **Equations** in Word's linear form: scripts raised and lowered, fractions as
+  (a)/(b), radicals, sums and integrals with their limits, brackets.
+- **Right-to-left and complex scripts:** Arabic (and Urdu, Persian), Hebrew,
+  Devanagari, Bengali, Tamil and Thai, shaped with HarfBuzz. Letters join,
+  conjuncts form, and right-to-left text runs right to left.
+- **Other:** text boxes, hyperlinks, content controls, and the displayed text of
+  fields.
 - **Tracked changes** are shown as accepted (insertions kept, deletions dropped),
   with a warning.
 
@@ -159,12 +168,24 @@ didn't. Charts, SmartArt, embedded documents and undrawable images show a
 `[... not shown]` placeholder and are counted in a warning.
 
 **Approximated or not rendered:**
-- **Floating images and text boxes** are placed where they are anchored. Text
-  doesn't wrap around them.
+- **Floating pictures:**
+  - Tight and through wrap follow the picture's box, not its outline.
+  - A side-wrapped picture placed by offset goes to the nearer margin.
+- **Floating text boxes** are placed where they are anchored. Text doesn't wrap
+  around them.
 - **Image rotation and flip** are ignored.
 - **SVG** draws its PNG fallback; EMF/WMF show a placeholder.
-- **Footnotes** are collected after the body, not placed at the foot of each page.
-- **Equations** are drawn as plain text.
+- **Footnotes:**
+  - A footnote goes to the page where its citing paragraph ends.
+  - Notes taller than a page overflow it.
+- **Equations** are linear: fractions aren't stacked, and limits sit beside the
+  operator, not above and below it.
+- **Right-to-left and complex-script text:**
+  - In right-to-left lines, punctuation at the end of a word can land on the
+    wrong side of the word.
+  - The PDF's text layer doesn't always extract exactly. Right-to-left text comes
+    out in visual order, and some joined letters as private-use codes. A warning
+    says so.
 - **Not drawn:** shapes, page borders, per-cell border styles, line numbers and
   comments. Word doesn't print comments by default either.
 - **Tabs in a wrapping paragraph** get a fixed gap. Tabs are laid out at their
@@ -193,12 +214,11 @@ widths as Word's (measured), lines break where Word breaks them:
   through the document's theme. Line height follows Word's own figure for the
   original font.
 - A character the chosen font lacks is drawn in DejaVu Sans. That covers accented
-  Latin, Greek, Cyrillic, Vietnamese, ☐ ☒ ✓ and most symbols.
-- Shown as `?`, with a warning:
-  - Chinese, Japanese and Korean, because no CJK font is bundled;
-  - scripts that need shaping (Arabic, Hebrew, Indic, Thai and similar). Drawn
-    without shaping they would come out reversed or broken, so they are
-    reported instead.
+  Latin, Greek, Cyrillic, Vietnamese, Hebrew, ☐ ☒ ✓ and most symbols.
+- Arabic, Devanagari, Bengali, Tamil and Thai are drawn in Noto Sans fonts,
+  shaped with HarfBuzz (`uharfbuzz`, installed with the package).
+- Shown as `?`, with a warning: Chinese, Japanese and Korean (no CJK font is
+  bundled), other scripts no bundled font covers, and Symbol/Wingdings characters.
 
 ## How it works
 
@@ -220,7 +240,11 @@ it. In short:
 | `rendering/borders.py` | Paragraph borders and shading. |
 | `rendering/paragraphs.py` | Lines with pictures or mixed font sizes are sized one by one, as in Word. |
 | `rendering/keeping.py` | Keep-with-next: a paragraph stays with the first line or row of what follows. |
-| `rendering/fonts.py` | Word font → bundled font, Word's line heights, fallback and shaping checks. |
+| `rendering/fonts.py` | Word font → bundled font, Word's line heights, fallback and script fonts. |
+| `rendering/shaping.py` | Corrections to reportlab's HarfBuzz shaping: per-font words, no Latin kerning or ligatures, the text layer. |
+| `rendering/floating.py` | Floating pictures by wrap type. |
+| `rendering/footnotes.py` | Footnotes at the foot of the citing page. |
+| `rendering/equations.py` | Office Math in Word's linear form. |
 | `rendering/context.py` | Shared per-document state, and the text guard. |
 
 ## Contributing
@@ -238,7 +262,7 @@ The bundled fonts keep their own licenses. The texts are in
 
 | Fonts | License |
 |---|---|
-| Carlito, Caladea, Liberation Sans/Serif/Mono | SIL Open Font License 1.1 |
+| Carlito, Caladea, Liberation Sans/Serif/Mono, Noto Sans Arabic/Devanagari/Bengali/Tamil/Thai | SIL Open Font License 1.1 |
 | DejaVu Sans | Bitstream Vera license, with DejaVu changes in the public domain |
 
 [python-docx]: https://github.com/python-openxml/python-docx

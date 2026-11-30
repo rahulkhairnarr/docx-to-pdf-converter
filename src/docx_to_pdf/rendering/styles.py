@@ -154,8 +154,13 @@ class StyleSheet:
         hanging = twips_to_pt(indent.get("hanging"))
         first_line = -hanging if hanging else twips_to_pt(indent.get("firstLine")) or 0.0
         line, rule = spacing.get("line"), spacing.get("lineRule", "auto")
+        jc = attr(_first(chain, "w:jc")) or "start"
+        if on_off(_first(chain, "w:bidi")):
+            # In a right-to-left paragraph, Word reads left and right as start and end,
+            # and its start is the right side (the reference rendering agrees).
+            jc = {"start": "right", "left": "right", "end": "left", "right": "left"}.get(jc, jc)
         return ParagraphFormat(
-            alignment=_ALIGNMENTS.get(attr(_first(chain, "w:jc")) or "", "left"),
+            alignment=_ALIGNMENTS.get(jc, "left"),
             left=twips_to_pt(indent.get("left", indent.get("start"))) or 0.0,
             right=twips_to_pt(indent.get("right", indent.get("end"))) or 0.0,
             first_line=first_line,

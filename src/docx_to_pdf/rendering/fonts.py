@@ -7,10 +7,12 @@ stands in for Cambria but measured about 6% narrower. Other fonts get the
 Liberation font of their class (serif, monospace, else sans).
 
 A character the chosen font lacks is drawn in DejaVu Sans; one neither has is
-drawn as "?" and reported. Scripts that need shaping (right-to-left, Indic,
-Thai...) are always reported, never drawn: reportlab draws characters one by one,
-in order, so they would come out reversed or unjoined while looking "rendered".
-ponytail: add a shaping engine (e.g. uharfbuzz) and bidi reordering to draw those.
+drawn as "?" and reported. Scripts that need shaping (Arabic, Hebrew, Devanagari,
+Bengali, Tamil, Thai) are drawn in the bundled Noto font for the script, and the
+paragraph holding them is shaped by HarfBuzz (paragraphs.py), which also orders
+right-to-left text. A shaped-script character no bundled font has is still drawn
+as "?" and reported: unshaped, it would come out unjoined while looking "rendered".
+ponytail: no CJK or Hangul font is bundled (each is many MB), so those are "?".
 """
 
 from __future__ import annotations
@@ -39,8 +41,13 @@ _FAMILIES = {
                        "LiberationMono-BoldItalic"),
     # Fallback only: regular and bold are enough to keep a missing character's weight.
     "DejaVuSans": ("DejaVuSans", "DejaVuSans-Bold", "DejaVuSans", "DejaVuSans-Bold"),
+    **{f"NotoSans{script}": (f"NotoSans{script}-Regular", f"NotoSans{script}-Bold") * 2
+       # Hebrew is DejaVu's: Noto Sans Hebrew has no "," "." or "!", and a word
+       # shaped across two fonts loses them (docs/DESIGN.md).
+       for script in ("Arabic", "Devanagari", "Bengali", "Tamil", "Thai")},
 }
 _FALLBACK = "DejaVuSans"
+_SCRIPT_FAMILIES = tuple(family for family in _FAMILIES if family.startswith("NotoSans"))
 
 _SUBSTITUTES = {
     "calibri": "Carlito", "calibri light": "Carlito",
@@ -101,15 +108,27 @@ def line_height(word_font: str | None) -> float:
 def split_by_coverage(text: str, face: str, unrenderable: list[str]) -> list[Segment]:
     """`text` cut into runs drawn in `face` (Segment.face None) or in the fallback
     face; characters neither can draw become "?" and are appended to `unrenderable`."""
-    fallback = _register(_FALLBACK, 1 if face.endswith(("-Bold", "-BoldItalic")) else 0)
+    bold = int(face.endswith(("-Bold", "-BoldItalic")))
+    fallback = _register(_FALLBACK, bold)
     primary, secondary = _coverage(face), _coverage(fallback)
     segments: list[Segment] = []
     for character in unicodedata.normalize("NFC", text):
         if _is_invisible(character):
             continue  # Word draws nothing for these either
-        if _needs_shaping(character):
-            unrenderable.append(character)
-            chosen, character = None, UNRENDERABLE
+        current = segments[-1].face if segments else None
+        shaped_run = current in _script_faces() or (current == fallback and _needs_shaping(segments[-1].text[-1]))
+        if shaped_run and _is_neutral(character) and ord(character) in _coverage(current):
+            chosen = current  # spaces and punctuation stay in a shaped run, which HarfBuzz shapes whole
+        elif _needs_shaping(character):
+            # A combining mark goes with the face of the letter it sits on.
+            candidates = ([current or face] if unicodedata.category(character) == "Mn" else []) \
+                + [_register(family, bold) for family in _SCRIPT_FAMILIES] + [fallback]
+            chosen = next((candidate for candidate in candidates if ord(character) in _coverage(candidate)), "")
+            if chosen == face:
+                chosen = None
+            elif chosen == "":
+                unrenderable.append(character)
+                chosen, character = None, UNRENDERABLE
         elif ord(character) in primary or character.isspace():
             chosen = None
         elif ord(character) in secondary:
@@ -140,6 +159,26 @@ def _is_invisible(character: str) -> bool:
             or 0xE0100 <= code <= 0xE01EF)
 
 
+def needs_shaping(text: str) -> bool:
+    """True when `text` (markup is fine) holds a character only HarfBuzz draws right."""
+    return any(_needs_shaping(character) for character in text if ord(character) > 0x2FF)
+
+
+def is_right_to_left(text: str) -> bool:
+    return any(unicodedata.bidirectional(character) in ("R", "AL") for character in text)
+
+
+@cache
+def _script_faces() -> frozenset[str]:
+    return frozenset(_register(family, style) for family in _SCRIPT_FAMILIES for style in (0, 1))
+
+
+def _is_neutral(character: str) -> bool:
+    """Spaces and punctuation: they take the direction of the text around them.
+    Digits are not: they stay left to right inside right-to-left text."""
+    return unicodedata.category(character)[0] in "PZ"
+
+
 def _needs_shaping(character: str) -> bool:
     if unicodedata.bidirectional(character) in ("R", "AL"):
         return True
@@ -159,10 +198,14 @@ def _register(family: str, style: int) -> str:
     # themselves (autoLeading) then use. Word's line is the original font's win
     # metrics: Calibri 1.2207, though Carlito's own are 1.30 (docs/DESIGN.md).
     # So the height is Word's figure, split in this font's ascent:descent ratio.
-    win_ascent, win_descent, units_per_em = _win_metrics(stem)
-    height = _WORD_LINE_HEIGHTS.get(_ORIGINALS.get(family, "")) or (win_ascent + win_descent) / units_per_em
-    share = win_ascent / (win_ascent + win_descent)
-    font.face.ascent, font.face.descent = 1000 * height * share, -1000 * height * (1 - share)
+    # The Noto script fonts keep their typo metrics: their win metrics are clipping
+    # bounds for tall marks (Devanagari 1.91 em against 1.30), and made table rows
+    # holding those scripts about 9pt taller than the reference (docs/DESIGN.md).
+    if family not in _SCRIPT_FAMILIES:
+        win_ascent, win_descent, units_per_em = _win_metrics(stem)
+        height = _WORD_LINE_HEIGHTS.get(_ORIGINALS.get(family, "")) or (win_ascent + win_descent) / units_per_em
+        share = win_ascent / (win_ascent + win_descent)
+        font.face.ascent, font.face.descent = 1000 * height * share, -1000 * height * (1 - share)
     registerFont(font)
     return stem
 

@@ -27,8 +27,9 @@ dependencies = [
     "typer>=0.12",
     # Reads the .docx (and brings lxml for the XML it doesn't model).
     "python-docx>=1.2.0",
-    # Draws the PDF. Pure Python plus wheels; needs no system libraries.
-    "reportlab>=5.1.2",
+    # Draws the PDF. Pure Python plus wheels; needs no system libraries. The shaping
+    # extra (uharfbuzz) joins and orders Arabic, Hebrew, Indic and Thai text.
+    "reportlab[shaping]>=5.1.2",
     # Reads image sizes and formats; already a dependency of reportlab.
     "pillow",
 ]

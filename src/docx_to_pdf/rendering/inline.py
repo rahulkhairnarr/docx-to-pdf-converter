@@ -16,6 +16,7 @@ from lxml.etree import _Element
 
 from . import fonts, tabs
 from .context import RenderContext
+from .equations import equation_markup
 from .ooxml import EMU_PER_PT, attr, qn
 from .styles import RunFormat
 
@@ -35,7 +36,11 @@ class Picture:
     data: bytes | None  # None: the relationship couldn't be resolved
     width: float | None  # points; None: use the image's own size
     height: float | None
-    floating: bool = False  # anchored (wp:anchor), not in the line of text
+    anchor: _Element | None = None  # its wp:anchor if floating, not in the line of text
+
+    @property
+    def floating(self) -> bool:
+        return self.anchor is not None
 
 
 @dataclass(frozen=True)
@@ -88,8 +93,10 @@ def _walk(paragraph: _Element, parent: _Element, context: RenderContext, content
             for sdt_content in element.iterfind(qn("w:sdtContent")):
                 _walk(paragraph, sdt_content, context, content)
         elif tag == qn("m:oMathPara") or tag == qn("m:oMath"):
-            # ponytail: equations as their plain text, not typeset
-            content.add_markup(escape("".join(t.text or "" for t in element.iter(qn("m:t")))))
+            base = context.styles.run_format(paragraph, None)
+            content.largest_font = max(content.largest_font, base.size)
+            content.add_markup(equation_markup(
+                element, base, lambda text, fmt: _styled(_text(text, fmt, context), fmt)))
 
 
 def _run(paragraph: _Element, run: _Element, context: RenderContext, content: InlineContent) -> None:
@@ -171,6 +178,7 @@ def _text(raw: str, run_format: RunFormat, context: RenderContext) -> str:
     face = fonts.face_for(run_format.font, run_format.bold, run_format.italic)
     markup = []
     for segment in fonts.split_by_coverage(raw, face, unrenderable):
+        context.guard.shaped += sum(map(fonts.needs_shaping, segment.text))
         # reportlab collapses runs of spaces, which Word keeps
         text = re.sub(r"(?<= ) ", "&nbsp;", escape(segment.text))
         markup.append(text if segment.face is None else f'<font face="{segment.face}">{text}</font>')
@@ -205,8 +213,8 @@ _SCRIPT_SIZE = 0.65
 
 def _graphics(element: _Element, context: RenderContext) -> list[Piece]:
     """Pictures and text boxes inside a drawing, VML picture or alternate content.
-    ponytail: floating (anchored) shapes are placed in the flow at their anchor,
-    not at their page position; shapes, charts and SmartArt draw nothing."""
+    Floating pictures carry their anchor, for floating.py to place. ponytail: floating
+    text boxes stay in the flow at their anchor; shapes, charts and SmartArt draw nothing."""
     if element.tag == qn("mc:AlternateContent"):
         choice = element.find(qn("mc:Choice"))
         return [] if choice is None else [p for e in choice for p in _graphics(e, context)]
@@ -217,8 +225,8 @@ def _graphics(element: _Element, context: RenderContext) -> list[Piece]:
             pieces.append(f"[{name} not shown]")
     # Only this level's own pictures and boxes: a text box renders what is inside it.
     for blip in _outside_boxes(element, "a:blip"):
-        floating = any(ancestor.tag == qn("wp:anchor") for ancestor in blip.iterancestors())
-        pieces.append(_picture(attr(blip, "r:embed"), _extent(blip), context, floating))
+        anchor = next((ancestor for ancestor in blip.iterancestors() if ancestor.tag == qn("wp:anchor")), None)
+        pieces.append(_picture(attr(blip, "r:embed"), _extent(blip), context, anchor))
     pieces += [_picture(attr(image, "r:id"), None, context) for image in _outside_boxes(element, "v:imagedata")]
     pieces += [TextBox(box) for box in _outside_boxes(element, "w:txbxContent")]
     return pieces
@@ -248,7 +256,7 @@ def _extent(blip: _Element) -> tuple[float, float] | None:
 
 
 def _picture(relationship_id: str | None, extent: tuple[float, float] | None, context: RenderContext,
-             floating: bool = False) -> Picture:
+             anchor: _Element | None = None) -> Picture:
     part = context.part.related_parts.get(relationship_id) if relationship_id else None
     width, height = extent or (None, None)
-    return Picture(data=getattr(part, "blob", None), width=width, height=height, floating=floating)
+    return Picture(data=getattr(part, "blob", None), width=width, height=height, anchor=anchor)

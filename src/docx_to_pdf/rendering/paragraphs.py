@@ -5,6 +5,8 @@ from __future__ import annotations
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Paragraph
 
+from . import fonts, shaping  # noqa: F401 - shaping corrects reportlab's word shaping on import
+
 
 class _LineSizedParagraph(Paragraph):
     """A paragraph whose lines are sized one by one (autoLeading "max"): it holds
@@ -53,8 +55,21 @@ def first_baseline(paragraph: Paragraph) -> float:
 
 
 def make_paragraph(markup: str, style: ParagraphStyle, label: str | None = None) -> Paragraph:
+    # HarfBuzz joins and reorders the scripts that need it, and draws right-to-left
+    # runs in visual order (docs/DESIGN.md). Only where needed: it also kerns
+    # Latin text, which would move line breaks away from Word's.
+    if fonts.needs_shaping(markup):
+        style = _derived(style, "shaped")
+        style.shaping = 1
     if "<img " in markup or getattr(style, "autoLeading", "") == "max":
-        sized = ParagraphStyle("line-sized", parent=style, autoLeading="max")
-        sized.lineMultiple = getattr(style, "lineMultiple", 1.0)
+        sized = _derived(style, "line-sized")
+        sized.autoLeading = "max"
         return _LineSizedParagraph(markup, sized, bulletText=label)
     return Paragraph(markup, style, bulletText=label)
+
+
+def _derived(style: ParagraphStyle, name: str) -> ParagraphStyle:
+    """A copy to change, keeping the attribute of ours that reportlab doesn't know."""
+    derived = ParagraphStyle(name, parent=style)
+    derived.lineMultiple = getattr(style, "lineMultiple", 1.0)
+    return derived

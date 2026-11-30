@@ -83,19 +83,53 @@ in the face's own ascent:descent ratio.
 `a:fontScheme`. Within one `w:rFonts`, the theme reference wins over the plain
 name.
 
-**Characters outside the font** are drawn in DejaVu Sans. Scripts that need
-shaping are *reported, never drawn*: right-to-left scripts (bidi class R/AL),
-Indic, Thai, Khmer and others, plus unmatched combining marks. reportlab draws
-characters one by one, so such text would come out reversed or unjoined while
-looking rendered.
+**Characters outside the font** are drawn in DejaVu Sans. Text is NFC-normalised
+first, so a decomposed "é" doesn't count as a bare combining mark. Invisible
+format characters (zero-width joiners, direction marks, the BOM, the soft hyphen,
+variation selectors) are dropped, as Word draws nothing for them.
 
-Before the check, text is NFC-normalised, so a decomposed "é" doesn't count as a
-bare combining mark. Invisible format characters (zero-width joiners, direction
-marks, the BOM, the soft hyphen, variation selectors) are dropped, as Word draws
-nothing for them.
+## Right-to-left and complex scripts
 
-reportlab 5 can shape text through `uharfbuzz` (the `shaping` extra) and has a
-`bidi` extra. Supporting these scripts would need those, plus script fonts.
+reportlab draws characters one by one. Arabic letters would not join, Indic
+conjuncts would not form, and right-to-left text would run the wrong way. These
+scripts are now shaped with HarfBuzz, through reportlab's `shaping` extra
+(`uharfbuzz`). What it took:
+
+- **Fonts.** Arabic, Devanagari, Bengali, Tamil and Thai are drawn in Noto Sans
+  (static TrueType). Hebrew is drawn in DejaVu Sans, because Noto Sans Hebrew has
+  no `,` `.` or `!`. A character no bundled font has is still drawn as `?` and
+  reported.
+- **Shaping only where needed.** It is switched on only for paragraphs holding
+  such text, with kerning and Latin ligatures off, as in Word by default. Left on,
+  reportlab's defaults (kern, liga, dlig) changed the widths of Latin words and
+  drew "ct" as one glyph.
+- **Right-to-left order needs no bidi package.** reportlab's `bidi` extra needs
+  `rlbidi`, which is not on PyPI. A per-line reorder was written and then removed:
+  reportlab with uharfbuzz already draws right-to-left lines in visual order, and
+  the reorder reversed them back.
+- **Words that span two fonts.** reportlab shapes a whole word with its first
+  piece's font. The Noto fonts lack common punctuation (Bengali has no comma), so
+  "নমস্কার," drew its comma as a missing-glyph box. `shaping.py` shapes each
+  font's run of a word separately.
+- **Line height.** The Noto fonts' win metrics are clipping bounds for tall marks
+  (Devanagari 1.91 em, against 1.30 typo). Lines that size themselves use the
+  typo metrics, so table rows of these scripts are not inflated.
+- **Alignment.** In a `w:bidi` paragraph, Word reads `jc` left and right as start
+  and end, and the start is the right side.
+- **Text layer.** A shaped glyph with no character of its own (a conjunct, a
+  joined Arabic form) gets a private-use code, so its text extracted as ``.
+  Such codes are mapped back to their source text where that is unambiguous, so
+  नमस्ते, வணக்கம், สวัสดี and سلام extract exactly. A pre-base vowel sign
+  shares its syllable's cluster and can't be mapped, and right-to-left text
+  extracts in visual order. So shaped text is counted and reported in a warning.
+
+These corrections touch only words in the bundled fonts. Text in any other
+font goes through reportlab's own code, so an application that imports this
+package keeps reportlab's behaviour.
+
+No CJK font is bundled. The usable TrueType builds (Noto Sans SC, JP, KR and TC,
+variable) are 10 to 18 MB each. Noto Sans CJK's OTF uses CFF outlines, which
+reportlab can't load.
 
 ## Layout decisions, with the evidence
 
@@ -145,10 +179,37 @@ page. Glyph positions were measured with pypdfium2.
 - **Bullets.** Real Unicode bullets (● ○ ■ ◆ ➢ ✓) are kept. Symbol and Wingdings
   codes (private-use characters, or Latin-1 letters such as "§") become "•",
   because they mean nothing outside those fonts.
+- **Floating pictures** are placed by their wrap type.
+  - Square, tight and through wrap use reportlab's `ImageAndFlowables`, joined
+    with as many following paragraphs as reach past the picture's height. Tight
+    wrap follows the box, not the outline.
+  - Top-and-bottom pictures stay blocks, with their alignment and distT/distB.
+  - No-wrap pictures (in front of or behind the text) take no room and are drawn
+    at their anchored position.
+  - Word positions a paragraph-anchored picture from the paragraph's *top*,
+    wherever its run sits, so floating pictures come before their paragraph's
+    text.
+  - `ImageAndFlowables` needs the canvas to size itself, so wrappers pass theirs on
+    (`wrapOn`, not `wrap`).
+
+  Stacking these pictures as blocks put a test document one page behind the
+  reference from its images section on. Placed by wrap type, every page matches.
+- **Footnotes at the page foot.** `Frame._add` checks each flowable against
+  `frame._y1p`, the lowest y the body may reach.
+  - A zero-height anchor after a citing block raises that limit by the notes'
+    height. If the notes don't fit, it moves to the next page with them.
+  - At the end of the page, the notes are drawn up from the frame's bottom under a
+    rule, and `_geom()` restores the limit.
+  - The last note's space-after falls into the bottom margin, as in Word. Counting
+    it put the notes 7pt too high.
+- **Equations** are drawn in Word's linear form. Scripts use the run
+  super/subscript sizes, a fraction is (num)/(den) with brackets when a part has
+  more than one term, and nary operators carry their limits as scripts.
 
 ## Known limits
 
-The README lists them. The largest is floating images: text doesn't wrap around
-them, which can push later content down by a page in image-heavy documents.
-After that come footnotes (collected at the end, not at the foot of each page)
-and equations (drawn as plain text).
+The README lists them. The largest are:
+- no CJK font;
+- shaped text whose PDF text layer doesn't always round-trip;
+- equations not stacked;
+- footnotes that follow the end of their citing paragraph, not the citing line.
