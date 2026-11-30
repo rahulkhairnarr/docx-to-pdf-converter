@@ -1,6 +1,6 @@
 [project]
 name = "docx-to-pdf-converter"
-version = "0.1.1"
+version = "0.2.0"
 description = "Convert Word documents (.docx) to PDF in pure Python: no Word, LibreOffice or other program needed."
 readme = "README.md"
 requires-python = ">=3.11"
